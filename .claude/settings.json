@@ -20,7 +20,10 @@
       "Bash(scp *)",
       "Bash(rsync *)",
       "Bash(rm *)",
-      "Bash(git push --force *)"
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)"
     ]
   },
   "enableAllProjectMcpServers": false
