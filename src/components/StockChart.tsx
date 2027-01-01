@@ -12,23 +12,37 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import type { MovingAveragePoint } from "@/lib/forecast/movingAverage";
 import type { ForecastPoint, PricePoint } from "@/lib/stocks/types";
 
 interface StockChartProps {
   history: PricePoint[];
   forecast: ForecastPoint[];
+  sma5?: MovingAveragePoint[];
+  sma25?: MovingAveragePoint[];
 }
 
 interface ChartRow {
   date: string;
   actual?: number;
   predicted?: number;
+  sma5?: number;
+  sma25?: number;
 }
+
+const SERIES_LABELS: Record<keyof Omit<ChartRow, "date">, string> = {
+  actual: "実績",
+  predicted: "予測",
+  sma5: "5日移動平均",
+  sma25: "25日移動平均",
+};
 
 const PALETTE = {
   light: {
     actual: "#2a78d6",
     forecast: "#eb6834",
+    sma5: "#1baf7a",
+    sma25: "#eda100",
     grid: "#e1e0d9",
     axis: "#c3c2b7",
     mutedText: "#898781",
@@ -37,6 +51,8 @@ const PALETTE = {
   dark: {
     actual: "#3987e5",
     forecast: "#d95926",
+    sma5: "#199e70",
+    sma25: "#c98500",
     grid: "#2c2c2a",
     axis: "#383835",
     mutedText: "#898781",
@@ -62,21 +78,36 @@ function useIsDarkMode(): boolean {
   return useSyncExternalStore(subscribeToColorScheme, getIsDarkSnapshot, getIsDarkServerSnapshot);
 }
 
-function buildChartRows(history: PricePoint[], forecast: ForecastPoint[]): ChartRow[] {
+function buildChartRows(
+  history: PricePoint[],
+  forecast: ForecastPoint[],
+  sma5: MovingAveragePoint[],
+  sma25: MovingAveragePoint[],
+): ChartRow[] {
   // Forecast dates start from "today", which can be weeks/months after the
   // last available history date (see jquantsClient.ts's data embargo). The
-  // two series are intentionally left disconnected rather than bridged, so
-  // the chart doesn't imply data exists across a gap it doesn't have.
-  const rows: ChartRow[] = history.map((point) => ({
-    date: point.date,
-    actual: point.close,
-  }));
+  // actual/predicted series are intentionally left disconnected rather than
+  // bridged, so the chart doesn't imply data exists across a gap it doesn't
+  // have. The moving averages only ever cover history dates, so they merge
+  // into the same rows without needing any gap handling of their own.
+  const rowsByDate = new Map<string, ChartRow>();
 
+  for (const point of history) {
+    rowsByDate.set(point.date, { date: point.date, actual: point.close });
+  }
+  for (const point of sma5) {
+    const row = rowsByDate.get(point.date);
+    if (row) row.sma5 = point.value;
+  }
+  for (const point of sma25) {
+    const row = rowsByDate.get(point.date);
+    if (row) row.sma25 = point.value;
+  }
   for (const point of forecast) {
-    rows.push({ date: point.date, predicted: point.predictedClose });
+    rowsByDate.set(point.date, { date: point.date, predicted: point.predictedClose });
   }
 
-  return rows;
+  return [...rowsByDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
 function formatDateLabel(date: string): string {
@@ -107,19 +138,19 @@ function ChartTooltip({
     <div className="rounded-md border border-black/10 bg-white px-3 py-2 text-sm shadow-md dark:border-white/10 dark:bg-zinc-900">
       <div className="mb-1 text-xs text-zinc-500 dark:text-zinc-400">{label}</div>
       {payload.map((entry) => {
-        const isActual = entry.dataKey === "actual";
+        const key = entry.dataKey as keyof Omit<ChartRow, "date">;
         return (
           <div key={entry.dataKey} className="flex items-center gap-2">
             <span
               aria-hidden
               className="inline-block h-0.5 w-3"
-              style={{ backgroundColor: isActual ? colors.actual : colors.forecast }}
+              style={{ backgroundColor: colors[key === "predicted" ? "forecast" : key] }}
             />
             <span className="font-semibold text-zinc-900 dark:text-zinc-50">
               {formatYen(entry.value)}
             </span>
             <span className="text-xs text-zinc-500 dark:text-zinc-400">
-              {isActual ? "実績" : "予測"}
+              {SERIES_LABELS[key]}
             </span>
           </div>
         );
@@ -128,10 +159,15 @@ function ChartTooltip({
   );
 }
 
-export default function StockChart({ history, forecast }: StockChartProps) {
+export default function StockChart({
+  history,
+  forecast,
+  sma5 = [],
+  sma25 = [],
+}: StockChartProps) {
   const isDark = useIsDarkMode();
   const colors = isDark ? PALETTE.dark : PALETTE.light;
-  const rows = buildChartRows(history, forecast);
+  const rows = buildChartRows(history, forecast, sma5, sma25);
   const forecastStartDate = forecast.at(0)?.date;
 
   return (
@@ -186,7 +222,7 @@ export default function StockChart({ history, forecast }: StockChartProps) {
             <Legend
               formatter={(value) => (
                 <span className="text-sm text-zinc-700 dark:text-zinc-300">
-                  {value === "actual" ? "実績" : "予測"}
+                  {SERIES_LABELS[value as keyof Omit<ChartRow, "date">]}
                 </span>
               )}
             />
@@ -195,6 +231,28 @@ export default function StockChart({ history, forecast }: StockChartProps) {
               dataKey="actual"
               name="actual"
               stroke={colors.actual}
+              strokeWidth={2}
+              dot={false}
+              activeDot={{ r: 4 }}
+              connectNulls
+              isAnimationActive={false}
+            />
+            <Line
+              type="monotone"
+              dataKey="sma5"
+              name="sma5"
+              stroke={colors.sma5}
+              strokeWidth={2}
+              dot={false}
+              activeDot={{ r: 4 }}
+              connectNulls
+              isAnimationActive={false}
+            />
+            <Line
+              type="monotone"
+              dataKey="sma25"
+              name="sma25"
+              stroke={colors.sma25}
               strokeWidth={2}
               dot={false}
               activeDot={{ r: 4 }}
@@ -226,9 +284,9 @@ export default function StockChart({ history, forecast }: StockChartProps) {
             <thead className="sticky top-0 bg-zinc-50 dark:bg-zinc-900">
               <tr>
                 <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">日付</th>
-                <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">
-                  終値
-                </th>
+                <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">終値</th>
+                <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">5日MA</th>
+                <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">25日MA</th>
                 <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">区分</th>
               </tr>
             </thead>
@@ -238,6 +296,12 @@ export default function StockChart({ history, forecast }: StockChartProps) {
                   <td className="px-2 py-1 tabular-nums">{row.date}</td>
                   <td className="px-2 py-1 tabular-nums">
                     {formatYen((row.actual ?? row.predicted) as number)}
+                  </td>
+                  <td className="px-2 py-1 tabular-nums">
+                    {row.sma5 !== undefined ? formatYen(row.sma5) : ""}
+                  </td>
+                  <td className="px-2 py-1 tabular-nums">
+                    {row.sma25 !== undefined ? formatYen(row.sma25) : ""}
                   </td>
                   <td className="px-2 py-1">{row.actual !== undefined ? "実績" : "予測"}</td>
                 </tr>

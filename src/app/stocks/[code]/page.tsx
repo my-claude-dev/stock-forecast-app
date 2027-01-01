@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import StockChart from "@/components/StockChart";
 import { forecastLinearTrend } from "@/lib/forecast/linearRegression";
+import { computeSimpleMovingAverage } from "@/lib/forecast/movingAverage";
 import { fetchUsdJpyHistory } from "@/lib/stocks/fxClient";
 import { JQuantsConfigError, StockDataNotFoundError } from "@/lib/stocks/jquantsClient";
 import { fetchStockHistory } from "@/lib/stocks/stockHistory";
@@ -87,7 +88,12 @@ export default async function StockDetailPage(props: PageProps<"/stocks/[code]">
         <p className="text-sm text-red-600 dark:text-red-400">{errorMessage}</p>
       ) : (
         <>
-          <StockChart history={history} forecast={forecastSummary.points} />
+          <StockChart
+            history={history}
+            forecast={forecastSummary.points}
+            sma5={computeSimpleMovingAverage(history, 5)}
+            sma25={computeSimpleMovingAverage(history, 25)}
+          />
 
           {forecastSummary.basis && (
             <p className="text-xs leading-5 text-zinc-500 dark:text-zinc-500">
@@ -109,9 +115,12 @@ export default async function StockDetailPage(props: PageProps<"/stocks/[code]">
                 </>
               ) : (
                 <>
-                  直近{forecastSummary.basis.lookbackTradingDays}営業日の終値から、1営業日あたり
-                  {formatSignedYen(forecastSummary.basis.slopePerTradingDay)}
-                  の傾き(線形回帰)を算出し、直近の実績値({forecastSummary.basis.anchorDate} 時点{" "}
+                  直近{forecastSummary.basis.lookbackTradingDays}
+                  営業日の終値に、直近の値動きほど重視する「指数平滑法」(レベル・トレンドの
+                  重みを最適化: α={forecastSummary.basis.smoothing?.alpha} / β=
+                  {forecastSummary.basis.smoothing?.beta})を当てはめ、トレンド(1営業日あたり
+                  {formatSignedYen(forecastSummary.basis.slopePerTradingDay)})を算出しました。
+                  直近の実績値({forecastSummary.basis.anchorDate} 時点{" "}
                   {formatYen(forecastSummary.basis.anchorClose)})を起点にこの傾きで延長しています。
                 </>
               )}{" "}

@@ -8,7 +8,7 @@ export default function Home() {
           株価予測アプリ
         </h1>
         <p className="max-w-sm text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-          日本株の銘柄コードを入力すると、過去の株価と将来の予測をグラフで確認できます。
+          日本株の銘柄コードまたは会社名を入力すると、過去の株価と将来の予測をグラフで確認できます。
         </p>
       </div>
 

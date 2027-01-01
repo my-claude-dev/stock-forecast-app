@@ -130,6 +130,52 @@ describe("forecastLinearTrend", () => {
     expect(forecast).toEqual([{ date: "2024-01-03", predictedClose: 0 }]);
   });
 
+  describe("exponential smoothing (no FX data)", () => {
+    it("reports its method and smoothing parameters in the basis", () => {
+      setToday(LAST_HISTORY_DATE);
+      const { basis } = forecastLinearTrend(UPTREND_HISTORY);
+
+      expect(basis?.method).toBe("exponential_smoothing");
+      expect(basis?.fx).toBeNull();
+      expect(basis?.smoothing).not.toBeNull();
+      expect(basis!.smoothing!.alpha).toBeGreaterThanOrEqual(0.1);
+      expect(basis!.smoothing!.alpha).toBeLessThanOrEqual(0.9);
+      expect(basis!.smoothing!.beta).toBeGreaterThanOrEqual(0.1);
+      expect(basis!.smoothing!.beta).toBeLessThanOrEqual(0.9);
+    });
+
+    it("weighs the most recent trend more than a fixed-window average would", () => {
+      // Flat for the first half of the window, then rising steeply in the
+      // second half. A single OLS line over the whole window underweights
+      // the recent, sharper trend (slope ≈ 2.12 — see comment below);
+      // Holt's smoothing should pick up the recent steepness and end up
+      // noticeably higher than that whole-window average.
+      const dates = BUSINESS_DAY_DATES;
+      const closes = [100, 100, 100, 100, 100, 100, 105, 110, 115, 120];
+      const history: PricePoint[] = dates.map((date, i) => ({ date, close: closes[i] }));
+
+      setToday(LAST_HISTORY_DATE);
+      const { basis } = forecastLinearTrend(history);
+
+      // Whole-window OLS slope for this series works out to 175/82.5 ≈ 2.12.
+      expect(basis?.slopePerTradingDay).toBeGreaterThan(2.5);
+      expect(basis?.method).toBe("exponential_smoothing");
+    });
+
+    it("falls back to the two-point difference when there are exactly 2 history points", () => {
+      setToday("2024-01-02");
+      const history: PricePoint[] = [
+        { date: "2024-01-01", close: 100 },
+        { date: "2024-01-02", close: 103 },
+      ];
+
+      const { basis } = forecastLinearTrend(history, { forecastDays: 1 });
+
+      expect(basis?.slopePerTradingDay).toBeCloseTo(3);
+      expect(basis?.smoothing).toBeNull();
+    });
+  });
+
   describe("with fxHistory", () => {
     // fx has its own zigzag-but-rising pattern, not a pure linear function
     // of the trading-day index, so it's not collinear with it.
@@ -153,6 +199,8 @@ describe("forecastLinearTrend", () => {
       });
 
       expect(basis?.fx).not.toBeNull();
+      expect(basis?.method).toBe("fx_adjusted_regression");
+      expect(basis?.smoothing).toBeNull();
       // Recovered coefficients should match the exact generating formula.
       expect(basis?.slopePerTradingDay).toBeCloseTo(2, 1);
       expect(basis?.fx?.coefficientPerYen).toBeCloseTo(3, 1);

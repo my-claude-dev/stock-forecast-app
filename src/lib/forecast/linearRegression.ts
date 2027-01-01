@@ -33,7 +33,10 @@ export interface ForecastSummary {
     slopePerTradingDay: number;
     anchorDate: string;
     anchorClose: number;
-    /** Present only when the FX-adjusted model was used (see fxHistory). */
+    method: "fx_adjusted_regression" | "exponential_smoothing";
+    /** Present only when method is "exponential_smoothing". */
+    smoothing: { alpha: number; beta: number } | null;
+    /** Present only when method is "fx_adjusted_regression" (see fxHistory). */
     fx: {
       coefficientPerYen: number;
       anchorRate: number;
@@ -42,14 +45,16 @@ export interface ForecastSummary {
 }
 
 /**
- * Phase-1 forecast: fits a linear trend over the most recent closing
- * prices — optionally controlling for USD/JPY as a second variable — then
- * projects that trend forward from the latest actual close, not from the
- * regression line's own fitted value, so the forecast joins the
- * actual-price line seamlessly instead of jumping to wherever the
- * best-fit line happens to sit. This is a deliberately naive baseline,
- * not a statistical or ML model — see the project README for the planned
- * upgrade path.
+ * Forecasts by extending a trend estimated from the most recent closing
+ * prices — optionally controlling for USD/JPY as a second variable via
+ * multiple regression — projected forward from the latest actual close
+ * (not the fitted model's own value there), so the forecast joins the
+ * actual-price line seamlessly instead of jumping to wherever the model
+ * happens to sit. When FX data isn't usable, the trend comes from Holt's
+ * linear exponential smoothing instead of a single fixed-window OLS
+ * slope, which weighs recent closes more heavily and adapts faster to a
+ * changing trend. This is still a deliberately simple baseline, not a
+ * true statistical (ARIMA) or ML model.
  */
 export function forecastLinearTrend(
   history: PricePoint[],
@@ -66,9 +71,7 @@ export function forecastLinearTrend(
 
   const fxAligned = options.fxHistory ? alignFxToDates(recent, options.fxHistory) : null;
 
-  const fit = fxAligned
-    ? fitFxAdjustedTrend(recent, fxAligned)
-    : { slope: fitSimpleTrendSlope(recent), fx: null };
+  const fit = fxAligned ? fitFxAdjustedTrend(recent, fxAligned) : fitExponentialSmoothingTrend(recent);
 
   const slope = fit.slope;
 
@@ -110,47 +113,99 @@ export function forecastLinearTrend(
       slopePerTradingDay: Number(slope.toFixed(2)),
       anchorDate: recent[n - 1].date,
       anchorClose,
+      method: fit.fx ? "fx_adjusted_regression" : "exponential_smoothing",
+      smoothing: fit.smoothing,
       fx: fit.fx,
     },
   };
 }
 
-function fitSimpleTrendSlope(recent: PricePoint[]): number {
-  const n = recent.length;
-  const xMean = (n - 1) / 2;
-  const yMean = recent.reduce((sum, p) => sum + p.close, 0) / n;
+interface TrendFit {
+  slope: number;
+  smoothing: { alpha: number; beta: number } | null;
+  fx: { coefficientPerYen: number; anchorRate: number } | null;
+}
 
-  let numerator = 0;
-  let denominator = 0;
-  for (let i = 0; i < n; i++) {
-    const dx = i - xMean;
-    numerator += dx * (recent[i].close - yMean);
-    denominator += dx * dx;
+/**
+ * Fits Holt's linear (double) exponential smoothing to the closing
+ * prices and returns its final trend estimate as the slope. Unlike a
+ * single OLS line over the whole window, this re-weights every step
+ * toward more recent closes, so it adapts faster when the trend itself
+ * has been changing within the window. (alpha, beta) — the level and
+ * trend smoothing factors — are chosen by a small grid search minimizing
+ * in-sample one-step-ahead error.
+ */
+function fitExponentialSmoothingTrend(recent: PricePoint[]): TrendFit {
+  const closes = recent.map((p) => p.close);
+
+  if (closes.length < 3) {
+    // Not enough points to separate "level" from "trend" meaningfully;
+    // a straight line through the two points is as good as anything.
+    const slope = closes.length === 2 ? closes[1] - closes[0] : 0;
+    return { slope, smoothing: null, fx: null };
   }
 
-  return denominator === 0 ? 0 : numerator / denominator;
+  let best: { sse: number; trend: number; alpha: number; beta: number } | null = null;
+
+  for (let a = 1; a <= 9; a++) {
+    for (let b = 1; b <= 9; b++) {
+      const alpha = a / 10;
+      const beta = b / 10;
+      const result = runHoltSmoothing(closes, alpha, beta);
+      if (!best || result.sse < best.sse) {
+        best = { sse: result.sse, trend: result.trend, alpha, beta };
+      }
+    }
+  }
+
+  return {
+    slope: best!.trend,
+    smoothing: { alpha: best!.alpha, beta: best!.beta },
+    fx: null,
+  };
+}
+
+function runHoltSmoothing(
+  closes: number[],
+  alpha: number,
+  beta: number,
+): { sse: number; trend: number } {
+  let level = closes[0];
+  let trend = closes[1] - closes[0];
+  let sse = 0;
+
+  for (let t = 1; t < closes.length; t++) {
+    const forecast = level + trend;
+    const error = closes[t] - forecast;
+    sse += error * error;
+
+    const newLevel = alpha * closes[t] + (1 - alpha) * (level + trend);
+    const newTrend = beta * (newLevel - level) + (1 - beta) * trend;
+    level = newLevel;
+    trend = newTrend;
+  }
+
+  return { sse, trend };
 }
 
 /**
  * Fits close ~ b0 + b1*tradingDayIndex + b2*fxRate by ordinary least
  * squares, and returns b1 (the time-trend slope, net of FX) plus the FX
- * coefficient for display. Falls back to the simple (time-only) slope if
- * the system is singular — e.g. FX barely moved during the window, which
+ * coefficient for display. Falls back to exponential smoothing if the
+ * system is singular — e.g. FX barely moved during the window, which
  * makes b2 statistically indeterminate.
  */
-function fitFxAdjustedTrend(
-  recent: PricePoint[],
-  fxRates: number[],
-): { slope: number; fx: { coefficientPerYen: number; anchorRate: number } | null } {
+function fitFxAdjustedTrend(recent: PricePoint[], fxRates: number[]): TrendFit {
   const rows = recent.map((point, i) => ({ x1: i, x2: fxRates[i], y: point.close }));
   const solved = solveMultipleRegression(rows);
 
   if (!solved) {
-    return { slope: fitSimpleTrendSlope(recent), fx: null };
+    return fitExponentialSmoothingTrend(recent);
   }
 
   return {
     slope: solved.b1,
+    smoothing: null,
     fx: {
       coefficientPerYen: Number(solved.b2.toFixed(2)),
       anchorRate: fxRates[fxRates.length - 1],
