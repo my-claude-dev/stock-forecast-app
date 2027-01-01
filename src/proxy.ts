@@ -1,64 +1,27 @@
-import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { SESSION_COOKIE_NAME, isValidSessionToken } from "@/lib/auth/session";
 
-function safeCompare(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-
-  if (bufA.length !== bufB.length) {
-    // Still run a timingSafeEqual of matching length so a length mismatch
-    // doesn't return faster than a full comparison would.
-    timingSafeEqual(bufA, bufA);
-    return false;
-  }
-
-  return timingSafeEqual(bufA, bufB);
-}
-
-function isAuthorized(request: NextRequest): boolean {
-  const expectedUser = process.env.BASIC_AUTH_USER;
-  const expectedPassword = process.env.BASIC_AUTH_PASSWORD;
-
-  // Fail closed: without configured credentials, nothing is served.
-  if (!expectedUser || !expectedPassword) {
-    return false;
-  }
-
-  const authHeader = request.headers.get("authorization");
-  if (!authHeader || !authHeader.startsWith("Basic ")) {
-    return false;
-  }
-
-  let decoded: string;
-  try {
-    decoded = atob(authHeader.slice("Basic ".length));
-  } catch {
-    return false;
-  }
-
-  const separatorIndex = decoded.indexOf(":");
-  if (separatorIndex === -1) {
-    return false;
-  }
-
-  const user = decoded.slice(0, separatorIndex);
-  const password = decoded.slice(separatorIndex + 1);
-
-  return safeCompare(user, expectedUser) && safeCompare(password, expectedPassword);
-}
-
+/**
+ * Cookie-based session gate. This app is only ever opened by its one user,
+ * often as an iOS "Add to Home Screen" PWA — and standalone PWAs on iOS
+ * run in a browsing context isolated from Safari, where the native Basic
+ * Auth credential prompt frequently never appears on a 401 at all. A
+ * signed session cookie (issued by /login) works everywhere a normal page
+ * navigation does, PWA included.
+ */
 export default function proxy(request: NextRequest) {
-  if (isAuthorized(request)) {
+  const secret = process.env.SESSION_SECRET;
+  const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+
+  // Fail closed: without a configured secret, no session can be valid.
+  if (secret && isValidSessionToken(token, secret)) {
     return NextResponse.next();
   }
 
-  return new NextResponse("Authentication required.", {
-    status: 401,
-    headers: {
-      "WWW-Authenticate": 'Basic realm="Stock Forecast App", charset="UTF-8"',
-    },
-  });
+  const loginUrl = new URL("/login", request.url);
+  loginUrl.searchParams.set("redirectTo", `${request.nextUrl.pathname}${request.nextUrl.search}`);
+  return NextResponse.redirect(loginUrl);
 }
 
 export const config = {
@@ -68,11 +31,11 @@ export const config = {
   // App Manifest spec), so gating them can silently break "Add to Home
   // Screen". None of these expose anything sensitive (just the app name,
   // icon, and generic caching logic) — actual pages, stock data, and the
-  // forecast logic all stay behind Basic Auth. Next.js's own internal
-  // static/image assets are excluded too, since the browser re-sends cached
-  // Basic Auth credentials for them once the initial page request has been
-  // authenticated.
+  // forecast logic all stay behind the session gate. /login must stay
+  // reachable so there's somewhere to authenticate. Next.js's own internal
+  // static/image assets are excluded too, since they're fetched alongside
+  // an already-authenticated page load.
   matcher: [
-    "/((?!_next/static|_next/image|manifest\\.webmanifest|sw\\.js|icons/|icon$|apple-icon$).*)",
+    "/((?!_next/static|_next/image|manifest\\.webmanifest|sw\\.js|icons/|icon$|apple-icon$|login$).*)",
   ],
 };

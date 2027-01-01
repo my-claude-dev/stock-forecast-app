@@ -7,19 +7,31 @@ Next.js (App Router) を Vercel にデプロイして利用します。
 
 ## アクセス制限
 
-このアプリは個人専用のため、`src/proxy.ts` で全ルートに Basic 認証をかけています。
-`BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD` の環境変数が両方とも設定されていない場合、
-すべてのリクエストを拒否します(fail closed)。
+このアプリは個人専用のため、`src/proxy.ts` で全ルート(`/login` を除く)にログインを
+要求しています。未ログインのリクエストは `/login` にリダイレクトされます。
+
+当初は Basic 認証で保護していましたが、iOS で「ホーム画面に追加」した PWA
+(スタンドアロン表示)では Safari とは別の独立したコンテナになるため認証情報が
+引き継がれず、さらに 401 応答に対する Basic 認証ダイアログ自体が表示されないことが
+多いという問題があり、**ログインフォーム + 署名付きセッション Cookie 方式**
+(`src/app/login/page.tsx` / `src/lib/auth/`)に切り替えました。一度ログインすれば
+Cookie は同じコンテナ内で保持されるため、PWA を再起動しても(Cookie の有効期限内は)
+再ログイン不要です。
+
+`BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD`(ログイン画面で入力する ID/パスワード、
+env var 名は移行前のまま)と `SESSION_SECRET`(Cookie 署名用の秘密鍵)が必要です。
+いずれか欠けている場合はすべてのリクエストを拒否します(fail closed)。
 
 ### ローカル開発
 
 ```bash
 cp .env.local.example .env.local
-# .env.local に BASIC_AUTH_USER / BASIC_AUTH_PASSWORD / JQUANTS_API_KEY を設定
+# .env.local に BASIC_AUTH_USER / BASIC_AUTH_PASSWORD / SESSION_SECRET / JQUANTS_API_KEY を設定
 npm run dev
 ```
 
-[http://localhost:3000](http://localhost:3000) を開き、設定した ID/パスワードでログインします。
+[http://localhost:3000](http://localhost:3000) を開くと `/login` にリダイレクトされるので、
+設定した ID/パスワードでログインします。
 
 ### Vercel へのデプロイ(初めての方向け手順)
 
@@ -36,10 +48,11 @@ Vercel はこのアプリを公開するためのホスティングサービス�
      (表示されない場合は「Adjust GitHub App Permissions」からアクセスを許可)
    - Framework Preset は自動で「Next.js」になるので変更不要
 
-3. **環境変数の設定(これを忘れると全ページが 401 エラーになります)**
+3. **環境変数の設定(これを忘れると `/login` から先に進めません)**
    - 同じ画面の「Environment Variables」で以下を追加
      - `BASIC_AUTH_USER` : 好きなユーザー名
      - `BASIC_AUTH_PASSWORD` : 好きなパスワード(推測されにくいもの)
+     - `SESSION_SECRET` : ランダムな長い文字列(`openssl rand -base64 32` 等で生成)
      - `JQUANTS_API_KEY` : [J-Quants](https://jpx-jquants.com/) のダッシュボード(設定 » APIキー)で発行した API キー
    - 「Deploy」をクリック
    - 既にデプロイ済みのプロジェクトに後から追加する場合は、Settings → Environments →
@@ -55,8 +68,8 @@ Vercel はこのアプリを公開するためのホスティングサービス�
 
 5. **動作確認**
    - デプロイ完了後に発行される `https://xxxxx.vercel.app` のような URL を開く
-   - ブラウザの Basic 認証ダイアログが出るので、手順 3 で設定した ID/パスワードを入力
-   - 「株価予測アプリ」というプレースホルダー画面が表示されれば成功
+   - `/login` にリダイレクトされるので、手順 3 で設定した ID/パスワードを入力してログイン
+   - 「株価予測アプリ」というホーム画面が表示されれば成功
 
 以後はこのブランチに push するたびに自動で再デプロイされます。将来 `main` に機能をマージしたら、
 Production Branch を `main` に戻すか、そのまま運用するかを選べます。
