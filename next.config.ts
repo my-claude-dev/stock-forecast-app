@@ -1,8 +1,11 @@
 import withSerwistInit from "@serwist/next";
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV === "development";
+
 const securityHeaders = [
-  // Basic Auth already gates access; these headers add defense in depth.
+  // Session-cookie auth already gates access; these headers add defense
+  // in depth.
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
@@ -18,7 +21,10 @@ const securityHeaders = [
       // alternative is a per-request nonce via proxy.ts, which forces
       // every page to render dynamically (no static optimization) — not
       // worth it here since this app takes no untrusted user content.
-      "script-src 'self' 'unsafe-inline'",
+      // 'unsafe-eval' is additionally required in development only: React
+      // uses eval() there to reconstruct server-side error stacks in the
+      // browser. Neither React nor Next.js use eval in production.
+      `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data:",
       "connect-src 'self'",
