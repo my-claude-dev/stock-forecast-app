@@ -59,8 +59,10 @@ describe("forecastLinearTrend", () => {
     const { points: forecast } = forecastLinearTrend(UPTREND_HISTORY, { forecastDays: 14 });
 
     expect(forecast).toHaveLength(14);
-    expect(forecast[0]).toEqual({ date: "2024-01-15", predictedClose: 120 });
-    expect(forecast[1]).toEqual({ date: "2024-01-16", predictedClose: 122 });
+    // A perfectly linear series has zero residual error, so the confidence
+    // band collapses to the point estimate (low === predictedClose === high).
+    expect(forecast[0]).toEqual({ date: "2024-01-15", predictedClose: 120, low: 120, high: 120 });
+    expect(forecast[1]).toEqual({ date: "2024-01-16", predictedClose: 122, low: 122, high: 122 });
 
     for (const point of forecast) {
       expect(isWeekday(point.date)).toBe(true);
@@ -127,7 +129,7 @@ describe("forecastLinearTrend", () => {
 
     const { points: forecast } = forecastLinearTrend(history, { forecastDays: 1 });
 
-    expect(forecast).toEqual([{ date: "2024-01-03", predictedClose: 0 }]);
+    expect(forecast).toEqual([{ date: "2024-01-03", predictedClose: 0, low: 0, high: 0 }]);
   });
 
   describe("exponential smoothing (no FX data)", () => {
@@ -160,6 +162,30 @@ describe("forecastLinearTrend", () => {
       // Whole-window OLS slope for this series works out to 175/82.5 ≈ 2.12.
       expect(basis?.slopePerTradingDay).toBeGreaterThan(2.5);
       expect(basis?.method).toBe("exponential_smoothing");
+    });
+
+    it("widens the confidence band over time instead of forecasting a flat line with no uncertainty", () => {
+      // Same bent (flat-then-rising) series: Holt's doesn't fit it exactly,
+      // so there's real residual error to build a band from.
+      const closes = [100, 100, 100, 100, 100, 100, 105, 110, 115, 120];
+      const history: PricePoint[] = BUSINESS_DAY_DATES.map((date, i) => ({
+        date,
+        close: closes[i],
+      }));
+
+      setToday(LAST_HISTORY_DATE);
+      const { points: forecast, basis } = forecastLinearTrend(history, { forecastDays: 30 });
+
+      expect(basis?.residualStd).toBeGreaterThan(0);
+
+      for (const point of forecast) {
+        expect(point.low).toBeLessThan(point.predictedClose);
+        expect(point.high).toBeGreaterThan(point.predictedClose);
+      }
+
+      const earlyWidth = forecast[0].high - forecast[0].low;
+      const lateWidth = forecast[forecast.length - 1].high - forecast[forecast.length - 1].low;
+      expect(lateWidth).toBeGreaterThan(earlyWidth);
     });
 
     it("falls back to the two-point difference when there are exactly 2 history points", () => {

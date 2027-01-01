@@ -8,10 +8,7 @@ export interface ForecastPoint {
   /** ISO date, yyyy-mm-dd */
   date: string;
   predictedClose: number;
-}
-
-export interface StockHistoryResult {
-  code: string;
-  history: PricePoint[];
-  forecast: ForecastPoint[];
+  /** Lower/upper bound of the ~68% confidence band (±1 residual std dev, widening with time). */
+  low: number;
+  high: number;
 }

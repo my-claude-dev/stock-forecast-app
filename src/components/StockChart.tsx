@@ -2,10 +2,11 @@
 
 import { useSyncExternalStore } from "react";
 import {
+  Area,
   CartesianGrid,
+  ComposedChart,
   Legend,
   Line,
-  LineChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -28,9 +29,15 @@ interface ChartRow {
   predicted?: number;
   sma5?: number;
   sma25?: number;
+  /** Lower/upper bound of the forecast's confidence band. Rendered as two
+   * stacked Areas (an invisible one up to `bandLow`, a filled one spanning
+   * `bandLow` to `bandHigh`) rather than a single range-valued dataKey,
+   * which this Recharts version doesn't render (verified empirically). */
+  bandLow?: number;
+  bandHigh?: number;
 }
 
-const SERIES_LABELS: Record<keyof Omit<ChartRow, "date">, string> = {
+const SERIES_LABELS: Record<keyof Omit<ChartRow, "date" | "bandLow" | "bandHigh">, string> = {
   actual: "実績",
   predicted: "予測",
   sma5: "5日移動平均",
@@ -104,10 +111,42 @@ function buildChartRows(
     if (row) row.sma25 = point.value;
   }
   for (const point of forecast) {
-    rowsByDate.set(point.date, { date: point.date, predicted: point.predictedClose });
+    rowsByDate.set(point.date, {
+      date: point.date,
+      predicted: point.predictedClose,
+      bandLow: point.low,
+      bandHigh: point.high,
+    });
   }
 
   return [...rowsByDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+// Recharts' "auto" YAxis domain includes 0 once a stacked Area is present
+// (the confidence band's invisible base stacks from 0), which would zoom
+// the chart out to 0 and flatten the actual/forecast lines. Computing the
+// domain ourselves from the values actually drawn keeps the usual
+// zoomed-to-data behavior regardless of the band's stacking baseline.
+function computeYAxisDomain(rows: ChartRow[]): [number, number] {
+  const values: number[] = [];
+  for (const row of rows) {
+    for (const value of [row.actual, row.predicted, row.sma5, row.sma25, row.bandLow, row.bandHigh]) {
+      if (value !== undefined) values.push(value);
+    }
+  }
+  if (values.length === 0) {
+    return [0, 1];
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const padding = (max - min) * 0.05 || max * 0.05 || 1;
+  // Round outward to a step derived from the padded range so axis labels
+  // land on clean numbers instead of showing raw decimals.
+  const roughStep = (max - min + padding * 2) / 8;
+  const step = Math.pow(10, Math.max(0, Math.floor(Math.log10(roughStep || 1))));
+  const lower = Math.max(0, Math.floor((min - padding) / step) * step);
+  const upper = Math.ceil((max + padding) / step) * step;
+  return [lower, upper];
 }
 
 function formatDateLabel(date: string): string {
@@ -123,22 +162,29 @@ function ChartTooltip({
   active,
   label,
   payload,
+  rows,
   colors,
 }: {
   active?: boolean;
   label?: string;
   payload?: { dataKey: string; value: number }[];
+  rows: ChartRow[];
   colors: typeof PALETTE.light;
 }) {
   if (!active || !payload || payload.length === 0 || !label) {
     return null;
   }
 
+  const seriesEntries = payload.filter(
+    (entry) => entry.dataKey !== "bandLow" && entry.dataKey !== "bandWidth",
+  );
+  const bandRow = rows.find((row) => row.date === label);
+
   return (
     <div className="rounded-md border border-black/10 bg-white px-3 py-2 text-sm shadow-md dark:border-white/10 dark:bg-zinc-900">
       <div className="mb-1 text-xs text-zinc-500 dark:text-zinc-400">{label}</div>
-      {payload.map((entry) => {
-        const key = entry.dataKey as keyof Omit<ChartRow, "date">;
+      {seriesEntries.map((entry) => {
+        const key = entry.dataKey as keyof Omit<ChartRow, "date" | "bandLow" | "bandHigh">;
         return (
           <div key={entry.dataKey} className="flex items-center gap-2">
             <span
@@ -155,6 +201,11 @@ function ChartTooltip({
           </div>
         );
       })}
+      {bandRow?.bandLow !== undefined && bandRow.bandHigh !== undefined && (
+        <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+          予測レンジ: {formatYen(bandRow.bandLow)} 〜 {formatYen(bandRow.bandHigh)}
+        </div>
+      )}
     </div>
   );
 }
@@ -169,12 +220,13 @@ export default function StockChart({
   const colors = isDark ? PALETTE.dark : PALETTE.light;
   const rows = buildChartRows(history, forecast, sma5, sma25);
   const forecastStartDate = forecast.at(0)?.date;
+  const yAxisDomain = computeYAxisDomain(rows);
 
   return (
     <div className="w-full">
       <div className="h-72 w-full sm:h-96">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+          <ComposedChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid stroke={colors.grid} vertical={false} />
             <XAxis
               dataKey="date"
@@ -188,7 +240,8 @@ export default function StockChart({
               tick={{ fill: colors.mutedText, fontSize: 12 }}
               tickFormatter={(value: number) => value.toLocaleString("ja-JP")}
               width={56}
-              domain={["auto", "auto"]}
+              domain={yAxisDomain}
+              allowDataOverflow
             />
             {forecastStartDate && (
               <ReferenceLine
@@ -209,11 +262,14 @@ export default function StockChart({
                   active={props.active}
                   label={props.label as string | undefined}
                   payload={
-                    props.payload?.map((entry) => ({
-                      dataKey: String(entry.dataKey),
-                      value: Number(entry.value),
-                    })) ?? []
+                    props.payload
+                      ?.filter((entry) => typeof entry.value === "number")
+                      .map((entry) => ({
+                        dataKey: String(entry.dataKey),
+                        value: Number(entry.value),
+                      })) ?? []
                   }
+                  rows={rows}
                   colors={colors}
                 />
               )}
@@ -222,9 +278,36 @@ export default function StockChart({
             <Legend
               formatter={(value) => (
                 <span className="text-sm text-zinc-700 dark:text-zinc-300">
-                  {SERIES_LABELS[value as keyof Omit<ChartRow, "date">]}
+                  {SERIES_LABELS[value as keyof Omit<ChartRow, "date" | "bandLow" | "bandHigh">]}
                 </span>
               )}
+            />
+            {/* Confidence band: an invisible Area up to bandLow, stacked with
+                a filled Area spanning bandLow→bandHigh. Two stacked Areas
+                render reliably as a shaded band; a single Area with a
+                [low, high]-tuple dataKey did not (verified empirically). */}
+            <Area
+              dataKey="bandLow"
+              name="bandLow"
+              stackId="band"
+              legendType="none"
+              stroke="none"
+              fill="transparent"
+              isAnimationActive={false}
+            />
+            <Area
+              dataKey={(row: ChartRow) =>
+                row.bandHigh !== undefined && row.bandLow !== undefined
+                  ? row.bandHigh - row.bandLow
+                  : undefined
+              }
+              name="bandWidth"
+              stackId="band"
+              legendType="none"
+              stroke="none"
+              fill={colors.forecast}
+              fillOpacity={0.12}
+              isAnimationActive={false}
             />
             <Line
               type="monotone"
@@ -271,7 +354,7 @@ export default function StockChart({
               connectNulls
               isAnimationActive={false}
             />
-          </LineChart>
+          </ComposedChart>
         </ResponsiveContainer>
       </div>
 
@@ -287,6 +370,9 @@ export default function StockChart({
                 <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">終値</th>
                 <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">5日MA</th>
                 <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">25日MA</th>
+                <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">
+                  予測レンジ
+                </th>
                 <th className="px-2 py-1 font-medium text-zinc-500 dark:text-zinc-400">区分</th>
               </tr>
             </thead>
@@ -302,6 +388,11 @@ export default function StockChart({
                   </td>
                   <td className="px-2 py-1 tabular-nums">
                     {row.sma25 !== undefined ? formatYen(row.sma25) : ""}
+                  </td>
+                  <td className="px-2 py-1 tabular-nums">
+                    {row.bandLow !== undefined && row.bandHigh !== undefined
+                      ? `${formatYen(row.bandLow)} 〜 ${formatYen(row.bandHigh)}`
+                      : ""}
                   </td>
                   <td className="px-2 py-1">{row.actual !== undefined ? "実績" : "予測"}</td>
                 </tr>

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JQuantsConfigError } from "./jquantsClient";
-import { fetchListedCompanies } from "./jquantsListedInfo";
+import { fetchListedCompanies, findCompanyName } from "./jquantsListedInfo";
 
 function jsonResponse(body: unknown, init: Partial<Response> = {}) {
   return {
@@ -101,5 +101,34 @@ describe("fetchListedCompanies", () => {
     mockFetch(jsonResponse({ info: [] }));
 
     await expect(fetchListedCompanies()).resolves.toEqual([]);
+  });
+});
+
+describe("findCompanyName", () => {
+  it("returns the matching company's name", async () => {
+    vi.stubEnv("JQUANTS_API_KEY", "test-key");
+    mockFetch(
+      jsonResponse({
+        info: [
+          { Code: "7203", CoName: "トヨタ自動車" },
+          { Code: "6758", CoName: "ソニーグループ" },
+        ],
+      }),
+    );
+
+    await expect(findCompanyName("6758")).resolves.toBe("ソニーグループ");
+  });
+
+  it("returns null for a code that isn't in the listing", async () => {
+    vi.stubEnv("JQUANTS_API_KEY", "test-key");
+    mockFetch(jsonResponse({ info: [{ Code: "7203", CoName: "トヨタ自動車" }] }));
+
+    await expect(findCompanyName("9999")).resolves.toBeNull();
+  });
+
+  it("returns null instead of throwing when the lookup fails", async () => {
+    vi.stubEnv("JQUANTS_API_KEY", "");
+
+    await expect(findCompanyName("7203")).resolves.toBeNull();
   });
 });

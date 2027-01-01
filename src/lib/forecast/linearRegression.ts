@@ -34,6 +34,9 @@ export interface ForecastSummary {
     anchorDate: string;
     anchorClose: number;
     method: "fx_adjusted_regression" | "exponential_smoothing";
+    /** Residual std dev of the fitted trend over the lookback window — the
+     * basis for the widening confidence band on each forecast point. */
+    residualStd: number;
     /** Present only when method is "exponential_smoothing". */
     smoothing: { alpha: number; beta: number } | null;
     /** Present only when method is "fx_adjusted_regression" (see fxHistory). */
@@ -100,9 +103,22 @@ export function forecastLinearTrend(
     // the projected *change* from here — only `slope` (already estimated
     // net of FX's historical pull, when FX data was usable) does.
     const predictedClose = anchorClose + slope * tradingDaysFromAnchor;
+    // The central estimate is a straight line by construction (that's what
+    // "the trend continues" means) — the growing band around it is what
+    // actually communicates the forecast's uncertainty, rather than faking
+    // day-to-day wiggle the model has no real basis for. Variance grows
+    // roughly linearly with the number of steps out (a standard random-walk
+    // assumption), so the std dev — and the band — grows with its square root.
+    const halfWidth = fit.residualStd * Math.sqrt(step);
+    const clampedClose = Math.max(0, Number(predictedClose.toFixed(2)));
     points.push({
       date: toIsoDate(addTradingDays(today, step)),
-      predictedClose: Math.max(0, Number(predictedClose.toFixed(2))),
+      predictedClose: clampedClose,
+      // Based on the already-clamped center, not the raw value: once the
+      // center itself has been floored at 0, a band built from the raw
+      // (possibly very negative) value could still come out negative.
+      low: Math.max(0, Number((clampedClose - halfWidth).toFixed(2))),
+      high: Number((clampedClose + halfWidth).toFixed(2)),
     });
   }
 
@@ -114,6 +130,7 @@ export function forecastLinearTrend(
       anchorDate: recent[n - 1].date,
       anchorClose,
       method: fit.fx ? "fx_adjusted_regression" : "exponential_smoothing",
+      residualStd: Number(fit.residualStd.toFixed(2)),
       smoothing: fit.smoothing,
       fx: fit.fx,
     },
@@ -122,6 +139,8 @@ export function forecastLinearTrend(
 
 interface TrendFit {
   slope: number;
+  /** Residual std dev of the fit over the lookback window (0 if not estimable). */
+  residualStd: number;
   smoothing: { alpha: number; beta: number } | null;
   fx: { coefficientPerYen: number; anchorRate: number } | null;
 }
@@ -140,9 +159,10 @@ function fitExponentialSmoothingTrend(recent: PricePoint[]): TrendFit {
 
   if (closes.length < 3) {
     // Not enough points to separate "level" from "trend" meaningfully;
-    // a straight line through the two points is as good as anything.
+    // a straight line through the two points is as good as anything, and
+    // there isn't enough data left over to estimate a residual spread.
     const slope = closes.length === 2 ? closes[1] - closes[0] : 0;
-    return { slope, smoothing: null, fx: null };
+    return { slope, residualStd: 0, smoothing: null, fx: null };
   }
 
   let best: { sse: number; trend: number; alpha: number; beta: number } | null = null;
@@ -158,8 +178,13 @@ function fitExponentialSmoothingTrend(recent: PricePoint[]): TrendFit {
     }
   }
 
+  // One-step-ahead forecast errors over the fitted window, standardized by
+  // degrees of freedom (2 smoothing parameters).
+  const residualStd = Math.sqrt(best!.sse / Math.max(1, closes.length - 2));
+
   return {
     slope: best!.trend,
+    residualStd,
     smoothing: { alpha: best!.alpha, beta: best!.beta },
     fx: null,
   };
@@ -203,8 +228,17 @@ function fitFxAdjustedTrend(recent: PricePoint[], fxRates: number[]): TrendFit {
     return fitExponentialSmoothingTrend(recent);
   }
 
+  let sumSquaredResiduals = 0;
+  for (const { x1, x2, y } of rows) {
+    const fitted = solved.b0 + solved.b1 * x1 + solved.b2 * x2;
+    sumSquaredResiduals += (y - fitted) ** 2;
+  }
+  // 3 fitted parameters (intercept, time slope, FX coefficient).
+  const residualStd = Math.sqrt(sumSquaredResiduals / Math.max(1, rows.length - 3));
+
   return {
     slope: solved.b1,
+    residualStd,
     smoothing: null,
     fx: {
       coefficientPerYen: Number(solved.b2.toFixed(2)),

@@ -5,6 +5,7 @@ import { forecastLinearTrend } from "@/lib/forecast/linearRegression";
 import { computeSimpleMovingAverage } from "@/lib/forecast/movingAverage";
 import { fetchUsdJpyHistory } from "@/lib/stocks/fxClient";
 import { JQuantsConfigError, StockDataNotFoundError } from "@/lib/stocks/jquantsClient";
+import { findCompanyName } from "@/lib/stocks/jquantsListedInfo";
 import { fetchStockHistory } from "@/lib/stocks/stockHistory";
 import type { PricePoint } from "@/lib/stocks/types";
 import { isValidStockCode } from "@/lib/stocks/validation";
@@ -51,8 +52,9 @@ export default async function StockDetailPage(props: PageProps<"/stocks/[code]">
   }
 
   // Kicked off before awaiting the stock history so both requests fly
-  // concurrently; fetchFxHistorySafely never rejects.
+  // concurrently; neither of these ever rejects.
   const fxHistoryPromise = fetchFxHistorySafely();
+  const companyNamePromise = findCompanyName(code);
 
   let errorMessage: string | null = null;
   let history: Awaited<ReturnType<typeof fetchStockHistory>> | null = null;
@@ -72,6 +74,7 @@ export default async function StockDetailPage(props: PageProps<"/stocks/[code]">
   }
 
   const fxHistory = await fxHistoryPromise;
+  const companyName = await companyNamePromise;
   const forecastSummary = history ? forecastLinearTrend(history, { fxHistory }) : null;
 
   return (
@@ -81,7 +84,7 @@ export default async function StockDetailPage(props: PageProps<"/stocks/[code]">
       </Link>
 
       <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-50">
-        銘柄コード {code}
+        {companyName ? `${companyName}(${code})` : `銘柄コード ${code}`}
       </h1>
 
       {errorMessage || !history || !forecastSummary ? (
@@ -125,7 +128,11 @@ export default async function StockDetailPage(props: PageProps<"/stocks/[code]">
                 </>
               )}{" "}
               過去の値動きがそのまま続くと仮定した単純な機械的試算であり、決算発表や
-              債券相場・ニュース等は考慮していません。期間が先になるほど誤差は大きくなります。
+              債券相場・ニュース等は考慮していません。グラフの薄い帯は、過去の実績の
+              ばらつきから見積もった予測のブレ幅の目安(約68%の確率でこの範囲に収まる
+              という統計的な目安)で、先の期間になるほど不確実性が増すため広がっていきます。
+              中心の線は「このまま同じ傾向が続いた場合」の一本道の試算であり、実際の値動きが
+              線の通りに滑らかに進む保証はありません。
             </p>
           )}
 

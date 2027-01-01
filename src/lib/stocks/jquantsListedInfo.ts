@@ -118,3 +118,19 @@ export async function fetchListedCompanies(): Promise<ListedCompany[]> {
 
   return companies;
 }
+
+/**
+ * Looks up a single company's name by its 4-digit code, for display
+ * alongside the code on the stock detail page. Never throws — a missing
+ * or unavailable name just means the page falls back to showing the code
+ * alone, which isn't worth failing the whole page over.
+ */
+export async function findCompanyName(code: string): Promise<string | null> {
+  try {
+    const companies = await fetchListedCompanies();
+    return companies.find((company) => company.code === code)?.name ?? null;
+  } catch (error) {
+    console.error("Company name lookup failed:", error);
+    return null;
+  }
+}
